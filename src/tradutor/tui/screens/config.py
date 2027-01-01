@@ -24,6 +24,7 @@ from tradutor.providers import (
     test_provider_connection,
 )
 from tradutor.providers.discovery import ProviderDiscoveryError
+from tradutor.tui.screens.profile import ProfileScreen
 from tradutor.tui.widgets import VersionFooter
 
 if TYPE_CHECKING:
@@ -57,6 +58,7 @@ ConfigScreen {
 #config-form Label {
     margin-top: 1;
 }
+#profile-buttons { height: auto; }
 #test-result {
     margin-top: 1;
     text-align: center;
@@ -83,6 +85,7 @@ class ConfigScreen(Screen[None]):
         self._provider_models: dict[str, list[str]] = {}
         self._manual_input_active: dict[str, bool] = {}
         self._last_provider: str = ""
+        self._connection_worker: Worker[ConnectionResult] | None = None
 
     def action_back(self) -> None:
         self.app.pop_screen()
@@ -113,6 +116,9 @@ class ConfigScreen(Screen[None]):
                         value=default_provider,
                         id="provider",
                     )
+                    with Horizontal(id="profile-buttons"):
+                        yield Button("Novo perfil", id="add-profile")
+                        yield Button("Editar perfil", id="edit-profile")
                     yield Label("Modelo")
                     yield Select(
                         [],
@@ -177,7 +183,7 @@ class ConfigScreen(Screen[None]):
                         id="auto-check",
                     )
                     yield Button("Verificar atualizações", id="check-now", variant="primary")
-            yield Static("", id="test-result")
+            yield Static("", id="test-result", markup=False)
             with Horizontal(classes="center-row"):
                 yield Button("Testar conexao", id="test", variant="primary")
                 yield Button("Salvar", id="save")
@@ -214,6 +220,11 @@ class ConfigScreen(Screen[None]):
     def _apply_family_visibility(self, family: str | None = None) -> None:
         selected = family or self._current_family()
         machine = selected == "machine_translation"
+        self.query_one("#profile-buttons").display = not machine
+        cfg = self.tradutor_app.env.config
+        current = str(self.query_one("#provider", Select).value)
+        saved = cfg.providers.get(current) if cfg else None
+        self.query_one("#edit-profile").disabled = not (saved and saved.profile_ref)
         for widget_id in ("key", "key-hint"):
             self.query_one(f"#{widget_id}").display = not machine
         warning = self.query_one("#machine-warning", Static)
@@ -250,12 +261,14 @@ class ConfigScreen(Screen[None]):
         return options
 
     def _on_family_changed(self, family: str) -> None:
+        self._clear_connection()
         provider_select = self.query_one("#provider", Select)
         options = self._provider_options(family)
         values = [value for _, value in options]
-        provider_select.set_options(options)
-        if provider_select.value not in values:
-            provider_select.value = values[0]
+        current = str(provider_select.value)
+        with provider_select.prevent(Select.Changed):
+            provider_select.set_options(options)
+            provider_select.value = current if current in values else values[0]
         self._last_provider = str(provider_select.value)
         self._update_model_widgets(self._last_provider)
         self._update_key_hint(self._last_provider)
@@ -357,6 +370,8 @@ class ConfigScreen(Screen[None]):
 
     @on(Select.Changed)
     def _on_select_changed(self, event: Select.Changed) -> None:
+        if event.value != event.select.value:
+            return
         if event.select.id == "family":
             if event.value is not None:
                 self._on_family_changed(str(event.value))
@@ -364,6 +379,7 @@ class ConfigScreen(Screen[None]):
             if event.value is not None:
                 new_provider = str(event.value)
                 if self._last_provider and self._last_provider != new_provider:
+                    self._clear_connection()
                     self._save_current_provider_state(self._last_provider)
                 self._last_provider = new_provider
                 self._update_model_widgets(new_provider)
@@ -477,7 +493,11 @@ class ConfigScreen(Screen[None]):
         config = self.tradutor_app.env.config
         provider_config = config.providers.get(provider_name) if config else None
         base_url = None
-        if provider_config:
+        if provider_config and provider_config.profile_ref:
+            base_url = self.tradutor_app.profile_url(provider_name)
+            if not base_url:
+                return ConnectionResult(False, "Endereço indisponível no cofre.")
+        elif provider_config:
             base_url = provider_config.base_url
         else:
             from tradutor.providers import DEFAULT_BASE_URL
@@ -511,7 +531,7 @@ class ConfigScreen(Screen[None]):
 
     @on(Worker.StateChanged)
     def _on_test_done(self, event: Worker.StateChanged) -> None:
-        if event.worker.name != "teste-conexao":
+        if event.worker is not self._connection_worker:
             return
         label = self.query_one("#test-result", Static)
         if event.state is WorkerState.SUCCESS:
@@ -538,6 +558,16 @@ class ConfigScreen(Screen[None]):
                     model_select.prompt = "Selecione o modelo"
 
                     available = list(result.models)
+                    config = self.tradutor_app.env.config
+                    profile = config.providers.get(provider_name) if config else None
+                    if (
+                        profile
+                        and profile.profile_ref
+                        and current_model
+                        and current_model not in available
+                    ):
+                        available.insert(0, current_model)
+                        label.update(message + " • Mantido o modelo manual, ausente da lista.")
                     self._provider_models[provider_name] = available
                     model_select.set_options([(m, m) for m in available])
 
@@ -579,8 +609,35 @@ class ConfigScreen(Screen[None]):
             return None
         return value if value >= 1 else None
 
+    def _clear_connection(self) -> None:
+        self._connection_worker = None
+        self.query_one("#test-result", Static).update("")
+        self.query_one("#key", Input).value = ""
+
+    def _profile_saved(self, name: str | None) -> None:
+        if not name:
+            return
+        self._clear_connection()
+        picker = self.query_one("#provider", Select)
+        if self._last_provider and self._last_provider != name:
+            self._save_current_provider_state(self._last_provider)
+        with picker.prevent(Select.Changed):
+            picker.set_options(self._provider_options("llm"))
+            picker.value = name
+        self._last_provider = name
+        self._selected_models.pop(name, None)
+        self._provider_models.pop(name, None)
+        self._update_model_widgets(name)
+        self._update_key_hint(name)
+        self._apply_family_visibility()
+        self._clamp_parallelism_input(name)
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "test":
+        if event.button.id in {"add-profile", "edit-profile"}:
+            current = str(self.query_one("#provider", Select).value)
+            profile = current if event.button.id == "edit-profile" else ""
+            self.app.push_screen(ProfileScreen(profile), self._profile_saved)
+        elif event.button.id == "test":
             self._run_test()
         elif event.button.id == "save":
             self._save()
@@ -629,7 +686,9 @@ class ConfigScreen(Screen[None]):
         label.update("testando conexao...")
         provider_name = str(self.query_one("#provider", Select).value)
         model_name = self._get_current_model_value()
-        self._do_test(self._typed_key(), provider_name, model_name, self._current_family())
+        self._connection_worker = self._do_test(
+            self._typed_key(), provider_name, model_name, self._current_family()
+        )
 
     def _save(self) -> None:
         family = self._current_family()
@@ -661,7 +720,7 @@ class ConfigScreen(Screen[None]):
                 return
             key = self._typed_key()
             if key:
-                self.tradutor_app.save_key(key)
+                self.tradutor_app.save_key(key, str(provider))
         self.tradutor_app.save_settings(
             provider=str(provider),
             model=model,

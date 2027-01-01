@@ -138,6 +138,28 @@ cofre do sistema na primeira execução, com fallback de arquivo cifrado.
 Você também pode definir `DEEPSEEK_API_KEY` no ambiente. Providers comuns
 (`machine_translation`) não usam chave do usuário.
 
+### Alternar entre servidores de chat
+
+Em **Configuração → LLMs → Novo perfil**, escolha um identificador curto,
+a URL base, o modelo e a chave do servidor. Use apenas servidores de confiança.
+Ao traduzir, os trechos do livro serão enviados ao servidor escolhido.
+
+| Exemplo | URL base | Modelo |
+| --- | --- | --- |
+| Ollama local | `http://localhost:11434/v1` | Nome do modelo instalado |
+| Deftrouter | `https://api.deftrouter.com/v1` | `openai-gpt-5-4-mini` |
+
+Para um servidor local que ignora a chave, use um texto fictício como
+`local`. O botão **Testar conexão** consulta `/models` sem enviar o livro.
+Uma lista pública não comprova acesso ao modelo. Se a rota não existir,
+confirme o identificador manualmente. Em caso de HTTP 401, revise a chave.
+
+**Salvar perfil** grava o endereço e a chave no cofre do sistema. O TOML
+guarda uma referência, sem esses dois valores. Para ativar o perfil,
+selecione-o em **Provedor** e salve a configuração antes de abrir o livro.
+Em **Editar perfil**, mudar de endereço exige informar outra vez a chave.
+Confira o preço no serviço antes de traduzir, mesmo sem estimativa no app.
+
 O campo `family` seleciona a família de provider (`llm`, padrão, ou
 `machine_translation`); a seção `[machine_translation]` do exemplo traz os
 limites conservadores do provider experimental.
