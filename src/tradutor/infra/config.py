@@ -27,6 +27,7 @@ class ConfigError(Exception):
 
 
 class ProviderConfig(BaseModel):
+    profile_ref: str = Field(default="", pattern=r"^(?:[a-f0-9]{32})?$")
     base_url: str = ""
     model: str = ""
     variant: str = "openai-chat"
@@ -209,6 +210,8 @@ def write_config(config: AppConfig, path: str | Path | None = None) -> Path:
                 f"variant = {json.dumps(provider.variant)}",
             ]
         )
+        if provider.profile_ref:
+            lines.append(f"profile_ref = {json.dumps(provider.profile_ref)}")
         if provider.max_batch_chars is not None:
             lines.append(f"max_batch_chars = {provider.max_batch_chars}")
         if provider.max_batch_items is not None:

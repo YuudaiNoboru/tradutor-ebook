@@ -235,7 +235,46 @@ class TradutorApp(App[None]):
             )
         return self._chain
 
+    def profile_url(self, provider: str) -> str:
+        config = self.env.config
+        assert config is not None
+        ref = config.providers[provider].profile_ref
+        return self.chain().get(f"profile:{ref}:url") or ""
+
+    def save_profile(self, name: str, url: str, model: str, key: str) -> None:
+        from uuid import uuid4
+
+        from tradutor.infra.config import ProviderConfig
+
+        config = self.env.config
+        assert config is not None
+        previous = config.providers.get(name)
+        if not name.startswith("perfil-") or (previous and not previous.profile_ref):
+            raise ValueError("Provedor reservado")
+        ref = (
+            previous.profile_ref
+            if previous
+            and url == self.profile_url(name)
+            and key == self.chain().get(self.key_name_for(name))
+            else uuid4().hex
+        )
+        backend = self.env.key_backend or KeyringSecretStore()
+        setter = getattr(backend, "set", None)
+        if not callable(setter):
+            raise ValueError("Cofre indisponível")
+        setter(f"profile:{ref}:url", url)
+        setter(f"profile:{ref}:key", key)
+        updated = config.model_copy(deep=True)
+        updated.providers[name] = (previous or ProviderConfig()).model_copy(
+            update={"profile_ref": ref, "model": model}
+        )
+        write_config(updated, self.env.config_path)
+        config.providers = updated.providers
+
     def key_name_for(self, provider: str) -> str:
+        saved = self.env.config.providers.get(provider) if self.env.config else None
+        if saved and saved.profile_ref:
+            return f"profile:{saved.profile_ref}:key"
         return f"{provider.upper()}_API_KEY"
 
     def has_key(self) -> bool:
@@ -294,6 +333,16 @@ class TradutorApp(App[None]):
             chain = ChainedSecretStore([PromptSecretStore(lambda _name: key_override), chain])
         provider_config = config.providers.get(provider_to_use)
         if provider_config:
+            if provider_config.profile_ref:
+                base_url = self.profile_url(provider_to_use)
+                if not base_url:
+                    raise ValueError("Endereço indisponível no cofre. Edite o perfil.")
+                return OpenAICompatProvider(
+                    chain,
+                    base_url=base_url,
+                    model=model_name or provider_config.model,
+                    key_name=key_name,
+                )
             base_url = provider_config.base_url
             model = model_name or provider_config.model
         else:
